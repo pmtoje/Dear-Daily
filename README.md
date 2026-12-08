@@ -69,3 +69,5 @@ No admin account or password is seeded.
 | [docs/TEST_REPORT.md](docs/TEST_REPORT.md) | What was executed and the actual results |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Environments, CI/CD, migrations, backups, rollback |
 | [CHANGELOG.md](CHANGELOG.md) | Release notes |
+
+Production deployments are triggered from the `main` branch.
