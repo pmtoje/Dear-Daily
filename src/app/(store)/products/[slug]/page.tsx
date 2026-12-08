@@ -19,7 +19,7 @@ import { Badge } from "@/components/ui/badge";
 
 export async function generateStaticParams() {
   const all = await getAllActiveProducts();
-  return all.map((p) => ({ slug: p.slug }));
+  return all.length ? all.map((p) => ({ slug: p.slug })) : [{ slug: "__none" }];
 }
 
 export async function generateMetadata({ params }: PageProps<"/products/[slug]">): Promise<Metadata> {
