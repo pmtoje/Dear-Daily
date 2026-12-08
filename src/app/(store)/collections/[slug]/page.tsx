@@ -7,7 +7,8 @@ import { ProductGrid } from "@/components/store/product-card";
 import { Breadcrumbs } from "@/components/store/breadcrumbs";
 
 export async function generateStaticParams() {
-  return (await getCollections()).map((c) => ({ slug: c.slug }));
+  const collections = await getCollections();
+  return collections.length ? collections.map((c) => ({ slug: c.slug })) : [{ slug: "__none" }];
 }
 
 export async function generateMetadata({ params }: PageProps<"/collections/[slug]">): Promise<Metadata> {
