@@ -8,7 +8,7 @@ import { Breadcrumbs } from "@/components/store/breadcrumbs";
 
 export async function generateStaticParams() {
   const cats = await getCategories();
-  return cats.map((c) => ({ category: c.slug }));
+  return cats.length ? cats.map((c) => ({ category: c.slug })) : [{ category: "__none" }];
 }
 
 export async function generateMetadata({ params }: PageProps<"/shop/[category]">): Promise<Metadata> {
