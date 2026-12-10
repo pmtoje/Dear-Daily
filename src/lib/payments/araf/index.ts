@@ -11,8 +11,8 @@ export function arafClient(): ArafClient {
   throw new ArafUnavailableError();
 }
 
-/** Live ARAF counts as unavailable until live-client.ts is implemented against ARAF's real API. */
-export const LIVE_ARAF_IMPLEMENTED = false;
+/** Live ARAF is implemented against the Pay with ARAF partner API v1 (live-client.ts). */
+export const LIVE_ARAF_IMPLEMENTED = true;
 
 export function arafAvailable() {
   const mode = env().ARAF_MODE;

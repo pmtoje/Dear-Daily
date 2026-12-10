@@ -26,6 +26,10 @@ const schema = z.object({
   ARAF_WEBHOOK_SECRET: z.string().optional(),
   ARAF_RETURN_URL: z.string().optional(),
   ARAF_CANCEL_URL: z.string().optional(),
+  /** Pay with ARAF vendor reference this shop is registered under (the shop sells its own goods). */
+  ARAF_VENDOR_REFERENCE: z.string().optional(),
+  /** Pay with ARAF product category approved for the shop's goods, e.g. "groceries". */
+  ARAF_ITEM_CATEGORY: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().optional(),
   TERMII_API_KEY: z.string().optional(),
