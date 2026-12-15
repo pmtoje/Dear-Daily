@@ -11,12 +11,15 @@ export function arafClient(): ArafClient {
   throw new ArafUnavailableError();
 }
 
-/** Live ARAF counts as unavailable until live-client.ts is implemented against ARAF's real API. */
-export const LIVE_ARAF_IMPLEMENTED = false;
+export const LIVE_ARAF_IMPLEMENTED = true;
 
 export function arafAvailable() {
-  const mode = env().ARAF_MODE;
-  return (mode === "simulator" && arafSimulatorPermitted()) || (mode === "live" && LIVE_ARAF_IMPLEMENTED);
+  const e = env();
+  if (e.ARAF_MODE === "simulator") return arafSimulatorPermitted();
+  if (e.ARAF_MODE !== "live" || !e.ARAF_SECRET_KEY || !e.ARAF_VENDOR_REFERENCE || !e.ARAF_WEBHOOK_SECRET) return false;
+  const testKey = e.ARAF_SECRET_KEY.startsWith("sk_test_");
+  const liveKey = e.ARAF_SECRET_KEY.startsWith("sk_live_");
+  return (e.PAYMENT_ENVIRONMENT === "test" && testKey) || (e.PAYMENT_ENVIRONMENT === "live" && liveKey);
 }
 
 export * from "./types";

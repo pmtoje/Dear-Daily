@@ -1,56 +1,73 @@
 # Pay with ARAF
 
-> **Live ARAF is not implemented.** No ARAF API documentation, credentials or merchant agreement were available. Inventing endpoints or payload formats would be unsafe, so `live-client.ts` refuses every call (`ArafUnavailableError`) and `LIVE_ARAF_IMPLEMENTED = false`. What exists is a **simulator**, which is used for development and tests. **It is refused when `NODE_ENV=production`**: `env()` forces `ARAF_MODE=disabled`, and `assertSimulatorAllowed()` throws.
+Dear and Daily connects to the **Pay with ARAF partner API** (not the separate internal ARAF staff portal) and redirects the shopper to Pay with ARAF's hosted customer checkout. Dear and Daily does not collect BVN, identity documents, credit information or customer OTPs.
 
-## Principle: approval is not payment
+## Configuration
 
-ARAF (financing) can approve a customer before any money moves. Dear and Daily treats these as **non-payment** states:
-- `application_*`
-- `under_review`
-- `offer_available`
-- `offer_accepted`
-- `settlement_pending`
+Required server-side Vercel variables:
 
-Goods are released only when ARAF reports **`settled`** with a settlement record whose amount (kobo) and currency equal the order total. The event must also be signed and arrive in a valid transition order. Anything else leaves the order unpaid:
-- a wrong amount gives `amount_mismatch` plus a reconciliation row;
-- skipping states is rejected by `araf_transition_allowed`;
-- a bad or stale signature gets HTTP 401;
-- a replayed event ID is acknowledged as a duplicate.
+- `ARAF_SECRET_KEY`: `sk_test_…` for sandbox or `sk_live_…` for production.
+- `ARAF_VENDOR_REFERENCE`: the approved vendor reference issued in Pay with ARAF (currently configured as `self`).
+- `ARAF_WEBHOOK_SECRET`: webhook signing secret from Pay with ARAF (`whsec_…`).
+- `PAYMENT_ENVIRONMENT`: `test` with `sk_test_`, or `live` with `sk_live_`.
+- `NEXT_PUBLIC_SITE_URL`: Dear and Daily's public URL, registered as an approved return/cancel origin in Pay with ARAF.
 
-## Design
+`ARAF_MODE` may be omitted; the server selects live mode when `ARAF_SECRET_KEY` is configured. Set it to `disabled` to turn the integration off. The local simulator remains available only when explicitly set to `simulator` in development/demo; it is disabled in production.
 
-| Piece | File |
-|---|---|
-| Status model (`ARAF_STATUSES`), client interface | `src/lib/payments/araf/types.ts` |
-| Client selection by `ARAF_MODE` (`simulator`, `live`, `disabled`) | `src/lib/payments/araf/index.ts` |
-| Simulator client (sessions `sim_<uuid>`, local simulator page) | `src/lib/payments/araf/simulator-client.ts`, `/checkout/araf-simulator` |
-| Live client stub (refuses) | `src/lib/payments/araf/live-client.ts` |
-| Webhook signature (simulator format) | `src/lib/payments/araf/signature.ts` |
-| Webhook handling | `src/lib/payments/araf/service.ts`, `POST /api/webhooks/araf` |
-| State machine | `araf_transition_allowed`, `araf_apply_status` (Postgres) |
-| Admin | Admin → Payments → ARAF (sessions, event timeline, settings, eligibility, disclosure) |
+The API host is derived from the key prefix:
 
-The simulator webhook header is `x-araf-signature: t=<unix>,v1=<hex HMAC-SHA256(ARAF_WEBHOOK_SECRET, "<t>.<raw body>")>`, with a 5-minute tolerance. **This is our own simulator format, not ARAF's.** The live client must use whatever ARAF documents.
+| Key | API host |
+| --- | --- |
+| `sk_test_…` | `https://api.sandbox.araf.ng/api/v1` |
+| `sk_live_…` | `https://api.araf.ng/api/v1` |
 
-The configuration names in `.env.example` (`ARAF_BASE_URL`, `ARAF_CLIENT_ID`, …) are **proposals** and must be checked against ARAF's documentation.
+`ARAF_BASE_URL` is an optional override, not required for standard deployments. The hosted checkout URL is taken from the API response; Dear and Daily does not guess or hardcode the checkout domain.
 
-## Eligibility and disclosure
+## Deployment environment guard
 
-Admin → Payments → ARAF controls:
-- whether ARAF is shown;
-- the minimum and maximum order value;
-- eligible categories and products.
+Use Vercel **Preview** for sandbox testing: set `APP_ENV=demo`, `PAYMENT_ENVIRONMENT=test`, and add the matching sandbox `ARAF_SECRET_KEY`, `ARAF_VENDOR_REFERENCE`, and `ARAF_WEBHOOK_SECRET` to Preview. The demo environment forces test payment mode.
 
-The checkout disclosure, which must be at least 40 characters, says that ARAF decides eligibility and that approval is not payment. Dear and Daily performs no credit assessment, stores no BVN/NIN, and offers no credit of its own.
+Keep Vercel **Production** at `APP_ENV=production`. Production refuses to enable Pay with ARAF when the configured key is `sk_test_…` or the payment environment is `test`; ARAF stays unavailable until a Bank-approved `sk_live_…` key and live webhook secret are configured with `PAYMENT_ENVIRONMENT=live`. Do not use the sandbox key on the production storefront.
 
-## Go-live test plan (to run in ARAF's sandbox once documentation exists)
+## Customer checkout
 
-1. Happy path: application → offer → accept → settlement for the exact amount. The order is paid once.
-2. Decline: the order stays unpaid and the reservation is released at expiry.
-3. Approval with no settlement within the hold window: the order expires unpaid.
-4. Settlement amount differs by ₦1: `amount_mismatch`, not paid.
-5. Duplicate and out-of-order webhooks: no double processing, no illegal transitions.
-6. Reversal after settlement: the payment is marked reversed and finance is alerted.
-7. Sandbox events must be rejected by a production deployment, and the reverse.
+1. Dear and Daily creates its order and payment record server-side.
+2. The server verifies every ordered product is marked ARAF-eligible and its category is active.
+3. It creates a checkout session using `POST /api/v1/checkout/sessions`, Bearer secret-key authentication and an `Idempotency-Key` tied to the payment reference.
+4. The shopper is redirected to the `checkout_url` returned by Pay with ARAF. Pay with ARAF owns the customer identity/OTP/financing journey.
+5. Return redirects are not treated as proof of payment. Signed webhooks update the order lifecycle.
 
-The simulator version of scenarios 1, 4 and 5 (plus the bad-signature and stale-timestamp checks) is automated in `tests/db/araf.test.ts`.
+The partner API requires positive item lines whose total equals the checkout amount. Dear and Daily sends the actual item quantities, unit prices and category slugs; each product must be marked ARAF-eligible and its category must be active and permitted for the approved vendor. Confirm that Dear and Daily category slugs match the category list approved for vendor reference `self`.
+
+Until order-level discounts, delivery fees and taxes can be represented under an approved Pay with ARAF line-item policy, Dear and Daily refuses ARAF checkout for orders where those adjustments make the item-line total differ from the payable order total. The customer can select another payment method. It does not falsify item prices or categories to force a match.
+
+**Customer equity is not implemented in this first checkout release.** The session does not send `customer_equity_amount`, and Dear and Daily does not collect or confirm an equity/down-payment contribution. Do not enable an ARAF vendor/product configuration that requires merchant-collected equity for this integration. If the Bank's decision requires equity or the vendor-payment amount is lower than the full order total, the current settlement reconciliation intentionally refuses to mark the order paid; the equity collection and confirmation flow must be added before supporting that case.
+
+**Partial-eligibility cart revision is also not implemented yet.** When the Bank offers financing below the full cart and equity is not enabled, Pay with ARAF expects the merchant to revise the cart and create a replacement session using `revises_session_id`. Dear and Daily does not yet perform that cart-revision flow. A return to the store without a confirmed full settlement must remain unpaid and must not be treated as a completed order.
+
+## Webhooks and financial state
+
+The webhook endpoint is `POST /api/webhooks/araf`. It verifies the exact raw request body using `ARAF-Signature` (`t=…,v1=…`), HMAC-SHA256, a 300-second tolerance, and constant-time comparison. It checks `ARAF-Event-Id` against the signed payload, matches the `livemode` flag to the configured key, de-duplicates by event ID, and ignores stale `resource_version` values.
+
+- Application created/action-required/under-review/eligible/declined events update financing progress only.
+- Financing approved/booked events are not payment confirmation.
+- Only `vendor.payment_confirmed` with a valid settlement reference and exact amount/currency can confirm payment.
+- `goods.release_authorized` is independently verified through `GET /api/v1/releases/{reference}`; the API response must match the order and amount.
+- Fulfilment updates for ARAF orders are blocked in the database until a release is verified as `AUTHORIZED`.
+- `goods.release_suspended`, revoked or consumed release states do not permit fulfilment.
+
+Duplicate events are acknowledged safely. Invalid state transitions are recorded without changing the order to paid. Transient database/API failures return a retryable 5xx response.
+
+## Sandbox verification checklist
+
+1. Confirm the test key, vendor reference and webhook secret all belong to the same Pay with ARAF sandbox partner.
+2. Confirm the Dear and Daily site origin is approved for both return and cancel URLs.
+3. Run a sandbox checkout through the hosted customer journey.
+4. Verify application approval leaves the order unpaid.
+5. Verify vendor payment confirmation with the exact amount changes payment status to paid.
+6. Verify a mismatched amount/currency does not confirm payment.
+7. Verify release authorization is independently checked and fulfilment is blocked before it.
+8. Replay an event and send an older resource version; neither may be applied twice or roll state backward.
+9. Verify sandbox events are rejected by a production-key deployment and vice versa.
+
+The live adapter is implemented against the partner API contract in Pay with ARAF's `API_DOCUMENTATION.md`, `INTEGRATION_GUIDE.md` and `documentation/openapi.yaml`. Production activation still requires the Bank's approval, a production key, approved vendor/domain configuration and a complete sandbox-to-production certification run.

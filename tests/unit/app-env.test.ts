@@ -8,7 +8,7 @@ const BASE = {
 const saved = { ...process.env };
 
 async function load(vars: Record<string, string>) {
-  for (const k of ["APP_ENV", "ARAF_MODE", "PAYMENT_ENVIRONMENT", "PAYSTACK_SECRET_KEY", "FLUTTERWAVE_SECRET_KEY"]) delete process.env[k];
+  for (const k of ["APP_ENV", "ARAF_MODE", "ARAF_SECRET_KEY", "ARAF_VENDOR_REFERENCE", "ARAF_WEBHOOK_SECRET", "ARAF_BASE_URL", "PAYMENT_ENVIRONMENT", "PAYSTACK_SECRET_KEY", "FLUTTERWAVE_SECRET_KEY"]) delete process.env[k];
   Object.assign(process.env, BASE, vars);
   vi.resetModules();
   return import("@/lib/env");
@@ -50,6 +50,32 @@ describe("APP_ENV: demo vs production", () => {
     const m = await load({ NODE_ENV: "production", APP_ENV: "demo", PAYSTACK_SECRET_KEY: "sk_test_abc", FLUTTERWAVE_SECRET_KEY: "FLWSECK_TEST-abc" });
     expect(m.env().PAYSTACK_SECRET_KEY).toBe("sk_test_abc");
     expect(m.env().FLUTTERWAVE_SECRET_KEY).toBe("FLWSECK_TEST-abc");
+  });
+
+  it("disables sandbox Pay with ARAF keys on the production storefront", async () => {
+    const m = await load({
+      NODE_ENV: "production",
+      APP_ENV: "production",
+      PAYMENT_ENVIRONMENT: "test",
+      ARAF_MODE: "live",
+      ARAF_SECRET_KEY: "sk_test_sandbox",
+      ARAF_VENDOR_REFERENCE: "self",
+      ARAF_WEBHOOK_SECRET: "whsec_sandbox",
+    });
+    expect(m.env().ARAF_MODE).toBe("disabled");
+  });
+
+  it("allows production Pay with ARAF only with a live key and live payment environment", async () => {
+    const m = await load({
+      NODE_ENV: "production",
+      APP_ENV: "production",
+      PAYMENT_ENVIRONMENT: "live",
+      ARAF_MODE: "live",
+      ARAF_SECRET_KEY: "sk_live_production",
+      ARAF_VENDOR_REFERENCE: "self",
+      ARAF_WEBHOOK_SECRET: "whsec_production",
+    });
+    expect(m.env().ARAF_MODE).toBe("live");
   });
 
   it("refuses the simulator on production even when asked for", async () => {

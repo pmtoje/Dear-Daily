@@ -1,10 +1,8 @@
 /**
- * Pay with ARAF — provider-neutral contract.
+ * Pay with ARAF — merchant-side contract.
  *
- * IMPORTANT: ARAF's production API documentation and credentials have NOT been provided. Nothing here
- * describes real ARAF endpoints. The status vocabulary mirrors the commerce-side state machine
- * (araf_checkout_sessions.status). When ARAF supplies its API, implement `ArafClient` in live-client.ts
- * and map ARAF's statuses onto ArafStatus.
+ * The hosted customer journey belongs to Pay with ARAF. Dear and Daily only creates the
+ * server-to-server checkout session and consumes signed lifecycle webhooks.
  */
 export const ARAF_STATUSES = [
   "initiated", "application_pending", "application_in_progress", "under_review", "offer_available",
@@ -13,17 +11,20 @@ export const ARAF_STATUSES = [
 export type ArafStatus = (typeof ARAF_STATUSES)[number];
 
 export type ArafCreateSessionInput = {
-  sessionId: string; // our araf_checkout_sessions.id
+  sessionId: string;
+  paymentReference: string;
   orderNumber: string;
   amountMinor: number;
   currency: string;
-  customer: { name: string; email: string; phone: string }; // only what is needed to start ARAF's hosted journey
-  items: { name: string; quantity: number; unitPriceMinor: number }[];
+  vendorReference: string;
+  customer: { name: string; email: string; phone: string };
+  /** Item quantities and unit prices are sent separately; amounts are integer kobo. */
+  items: { sku: string; name: string; category: string; quantity: number; unitPriceMinor: number }[];
   returnUrl: string;
   cancelUrl: string;
 };
 
-export type ArafCreateSessionResult = { externalSessionId: string; checkoutUrl: string; expiresAt: string | null };
+export type ArafCreateSessionResult = { externalSessionId: string; applicationReference?: string | null; checkoutUrl: string; expiresAt: string | null };
 
 export type ArafStatusResult = {
   status: ArafStatus;
@@ -33,18 +34,25 @@ export type ArafStatusResult = {
 
 export type ArafWebhookEvent = {
   eventId: string;
-  externalSessionId: string;
-  status: ArafStatus;
+  eventType?: string;
+  externalSessionId: string | null;
+  applicationReference?: string | null;
+  merchantOrderReference?: string | null;
+  resourceVersion?: number | null;
+  livemode?: boolean;
+  status: ArafStatus | null;
   occurredAt: string;
   settlement?: { reference: string; amountMinor: number; currency: string };
+  releaseReference?: string;
+  releaseStatus?: "AUTHORIZED" | "SUSPENDED" | "CONSUMED" | "REVOKED";
   offerSummary?: Record<string, unknown>;
 };
 
 export interface ArafClient {
-  environment: "sandbox" | "production";
+  readonly environment: "sandbox" | "production";
   createSession(input: ArafCreateSessionInput): Promise<ArafCreateSessionResult>;
   getStatus(externalSessionId: string): Promise<ArafStatusResult>;
-  /** Must verify signature AND freshness (replay protection) before returning an event. */
+  /** Verify the exact raw body, timestamp and event id before returning an event. */
   verifyWebhook(rawBody: string, headers: Headers): Promise<ArafWebhookEvent>;
 }
 

@@ -16,6 +16,7 @@ function fail(error: { message: string } | null, fallback: string): AdminState {
   const m = error.message;
   if (/FORBIDDEN|permission|42501/i.test(m)) return { ok: false, message: "You don't have permission for that." };
   if (m.includes("INVALID_TRANSITION")) return { ok: false, message: "That status change isn't allowed from the current status." };
+  if (m.includes("ARAF_RELEASE_NOT_AUTHORIZED")) return { ok: false, message: "Pay with ARAF has not yet authorised release of these goods." };
   if (m.includes("NOT_PAID") || m.includes("ORDER_NOT_PAID")) return { ok: false, message: "The order must be paid first." };
   if (m.includes("REFUND_EXCEEDS")) return { ok: false, message: "Refund exceeds the refundable amount." };
   if (m.includes("DUAL_CONTROL")) return { ok: false, message: "A different staff member must approve this refund." };

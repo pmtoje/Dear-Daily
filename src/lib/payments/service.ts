@@ -69,6 +69,26 @@ export async function startPayment(orderId: string, provider: ProviderId): Promi
   if (!order) return { kind: "error", message: "Order not found." };
   if (order.environment !== environment) return { kind: "error", message: "This order belongs to a different payment environment." };
 
+  // Reuse an active hosted ARAF session on repeat clicks instead of creating a second application.
+  if (provider === "araf" && order.payment_status === "pending") {
+    const { data: existingSession, error: sessionLookupError } = await db
+      .from("araf_checkout_sessions")
+      .select("checkout_url, expires_at, payments!inner(reference, status)")
+      .eq("order_id", orderId)
+      .in("status", ["initiated", "application_pending", "application_in_progress", "under_review", "offer_available", "offer_accepted", "settlement_pending"])
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (sessionLookupError) return { kind: "error", message: "We couldn't check your existing Pay with ARAF session. Please try again." };
+    const relatedPayment = Array.isArray(existingSession?.payments) ? existingSession.payments[0] : existingSession?.payments;
+    const stillValid = existingSession?.checkout_url
+      && (!existingSession.expires_at || new Date(existingSession.expires_at).getTime() > Date.now())
+      && relatedPayment?.status === "pending";
+    if (stillValid) {
+      return { kind: "redirect", url: existingSession.checkout_url!, reference: relatedPayment.reference };
+    }
+  }
+
   // Re-use a pending bank transfer rather than creating duplicates.
   if (provider === "bank_transfer") {
     const { data: existing } = await db
@@ -130,28 +150,87 @@ export async function startPayment(orderId: string, provider: ProviderId): Promi
 async function startArafSession(order: OrderForPayment, payment: PaymentRecord, returnUrl: string): Promise<InitializeResult> {
   const db = createAdminClient();
   const client = arafClient();
+
+  // Pay with ARAF validates the vendor and each category against the partner's approved catalogue.
+  const { data: rows, error: itemError } = await db
+    .from("order_items")
+    .select("product_id, product_name, variant_name, sku, quantity, unit_price_minor, line_total_minor, category_id")
+    .eq("order_id", order.id);
+  if (itemError || !rows?.length) throw new ArafUnavailableError("Unable to verify the order items for Pay with ARAF.");
+
+  const productIds = [...new Set(rows.map((row) => row.product_id).filter((id): id is string => Boolean(id)))];
+  const categoryIds = [...new Set(rows.map((row) => row.category_id).filter((id): id is string => Boolean(id)))];
+  if (rows.some((row) => !row.product_id || !row.category_id) || !productIds.length || !categoryIds.length) {
+    throw new ArafUnavailableError("Every Pay with ARAF item must have an active product category.");
+  }
+
+  const [{ data: products, error: productError }, { data: categories, error: categoryError }] = await Promise.all([
+    db.from("products").select("id, araf_eligible, category_id").in("id", productIds),
+    db.from("categories").select("id, slug, is_active").in("id", categoryIds),
+  ]);
+  if (productError || categoryError) throw new ArafUnavailableError("Unable to verify Pay with ARAF product eligibility.");
+  const productMap = new Map((products ?? []).map((p) => [p.id, p]));
+  const categoryMap = new Map((categories ?? []).map((c) => [c.id, c]));
+  const items = rows.map((row) => {
+    const product = productMap.get(row.product_id);
+    const category = categoryMap.get(row.category_id);
+    if (!product?.araf_eligible || !category?.is_active || product.category_id !== row.category_id) {
+      throw new ArafUnavailableError(`The product "${row.product_name}" is not eligible for Pay with ARAF.`);
+    }
+    return {
+      sku: row.sku,
+      name: `${row.product_name} ${row.variant_name}`,
+      category: category.slug,
+      quantity: Number(row.quantity),
+      unitPriceMinor: Number(row.unit_price_minor),
+    };
+  });
+
+  // The gateway accepts positive integer-kobo item lines only. Do not disguise adjustments as goods.
+  if (items.some((item) => !Number.isSafeInteger(item.unitPriceMinor) || item.unitPriceMinor <= 0
+    || !Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 1000)) {
+    throw new ArafUnavailableError("The order contains an item price or quantity that Pay with ARAF cannot accept.");
+  }
+  const itemTotal = items.reduce((sum, item) => sum + item.unitPriceMinor * item.quantity, 0);
+  if (payment.currency !== "NGN") throw new ArafUnavailableError("Pay with ARAF checkout currently supports NGN orders only.");
+  if (!Number.isSafeInteger(itemTotal) || itemTotal !== payment.amount_minor) {
+    throw new ArafUnavailableError("This order includes a discount, delivery fee or tax adjustment that cannot yet be represented safely in Pay with ARAF. Choose another payment method.");
+  }
+
   const { data: session, error } = await db
     .from("araf_checkout_sessions")
     .insert({ order_id: order.id, payment_id: payment.id, environment: client.environment })
     .select("id")
     .single();
   if (error) throw error;
-  const { data: items } = await db.from("order_items").select("product_name, variant_name, quantity, unit_price_minor").eq("order_id", order.id);
+
+  const vendorReference = env().ARAF_VENDOR_REFERENCE ?? (env().ARAF_MODE === "simulator" ? "simulator" : undefined);
+  if (!vendorReference) throw new ArafUnavailableError("ARAF_VENDOR_REFERENCE is not configured.");
+
   const created = await client.createSession({
     sessionId: session.id,
+    paymentReference: payment.reference,
     orderNumber: order.order_number,
     amountMinor: payment.amount_minor,
     currency: payment.currency,
+    vendorReference,
     customer: { name: order.full_name, email: order.email, phone: order.phone },
-    items: (items ?? []).map((i) => ({ name: `${i.product_name} ${i.variant_name}`, quantity: i.quantity, unitPriceMinor: i.unit_price_minor })),
+    items,
     returnUrl,
     cancelUrl: `${siteUrl()}/checkout/payment?order=${encodeURIComponent(order.order_number)}&t=${order.tracking_token}`,
   });
-  await db
+  const { error: sessionUpdateError } = await db
     .from("araf_checkout_sessions")
-    .update({ external_session_id: created.externalSessionId, checkout_url: created.checkoutUrl, expires_at: created.expiresAt })
+    .update({ external_session_id: created.externalSessionId, external_application_reference: created.applicationReference ?? null, checkout_url: created.checkoutUrl, expires_at: created.expiresAt })
     .eq("id", session.id);
-  await db.rpc("araf_apply_status", { p_session_id: session.id, p_to: "application_pending", p_source: "system", p_data: {} });
+  if (sessionUpdateError) throw sessionUpdateError;
+  const { error: statusUpdateError } = await db.rpc("araf_apply_status", {
+    p_session_id: session.id,
+    p_to: "application_pending",
+    p_source: "system",
+    p_data: { external_session_id: created.externalSessionId },
+  });
+  if (statusUpdateError) throw statusUpdateError;
   return { kind: "redirect", url: created.checkoutUrl };
 }
 
